@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { providers, TronWeb, WaitForTransactionReceiptTimeoutError } from '../setup/TronWeb.js';
+import { providers, TransactionRevertedError, TronWeb, WaitForTransactionReceiptTimeoutError } from '../setup/TronWeb.js';
 import type { WaitForTransactionReceiptParameters } from '../../src/types/Trx.js';
 
 const hash = 'ab'.repeat(32);
@@ -58,14 +58,39 @@ describe('trx.waitForTransactionReceipt', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it.each([true, false])('counts additional confirmations on the receipt node (confirmed: %s)', async (confirmed) => {
+        vi.useFakeTimers();
+        const { trx, full, solidity } = setup();
+        const node = confirmed ? solidity : full;
+        const otherNode = confirmed ? full : solidity;
+        const prefix = confirmed ? 'walletsolidity' : 'wallet';
+        node.mockResolvedValueOnce(receipt).mockResolvedValueOnce(blockAt(101)).mockResolvedValueOnce(blockAt(102));
+
+        const pending = trx.waitForTransactionReceipt({ hash, confirmed, confirmations: 3, pollingInterval: 10 });
+        await vi.advanceTimersByTimeAsync(9);
+        expect(node).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toBe(receipt);
+        expect(node.mock.calls.map(([path]) => path)).toEqual([
+            `${prefix}/gettransactioninfobyid`,
+            `${prefix}/getnowblock`,
+            `${prefix}/getnowblock`,
+        ]);
+        expect(otherNode).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it.each([
         { id: hash, blockNumber: 100, result: 'FAILED', resMessage: '6661696c6564' },
         { id: hash, blockNumber: 100, receipt: { result: 'OUT_OF_ENERGY' } },
-    ])('returns the receipt of a failed transaction', async (failed) => {
+    ])('keeps the failed receipt accessible with either revert option', async (failed) => {
         const { trx, solidity } = setup();
         solidity.mockResolvedValue(failed);
 
         await expect(trx.waitForTransactionReceipt({ hash })).resolves.toBe(failed);
+        const pending = trx.waitForTransactionReceipt({ hash, throwOnRevert: true });
+        await expect(pending).rejects.toBeInstanceOf(TransactionRevertedError);
+        await expect(pending).rejects.toMatchObject({ hash, receipt: failed });
     });
 
     it('accepts a native transfer receipt with no execution result field', async () => {
@@ -73,7 +98,7 @@ describe('trx.waitForTransactionReceipt', () => {
         const transferReceipt = { id: hash, blockNumber: 100, receipt: { net_usage: 267 } };
         full.mockResolvedValueOnce(transferReceipt);
 
-        await expect(trx.waitForTransactionReceipt({ hash, confirmed: false })).resolves.toBe(
+        await expect(trx.waitForTransactionReceipt({ hash, confirmed: false, throwOnRevert: true })).resolves.toBe(
             transferReceipt
         );
     });
@@ -90,11 +115,21 @@ describe('trx.waitForTransactionReceipt', () => {
         expect(solidity).toHaveBeenCalledTimes(1);
     });
 
+    it('rejects a confirmation head with no block number', async () => {
+        const { trx, solidity } = setup();
+        solidity.mockResolvedValueOnce(receipt).mockResolvedValueOnce({});
+
+        await expect(trx.waitForTransactionReceipt({ hash, confirmations: 2 })).rejects.toThrow(/Invalid block number/);
+    });
+
     it.each([
         { hash: 'invalid' },
+        { confirmations: 0 },
+        { confirmations: 1.5 },
         { timeout: Number.NaN },
         { pollingInterval: -1 },
         { confirmed: 'false' },
+        { throwOnRevert: 1 },
     ])('rejects invalid parameters before querying', async (parameters) => {
         const { trx, full, solidity } = setup();
 
@@ -110,7 +145,7 @@ describe('trx.waitForTransactionReceipt', () => {
         const { trx, solidity } = setup();
         let respond!: (response: unknown) => void;
         solidity.mockImplementationOnce(() => new Promise((resolve) => (respond = resolve)));
-        const pending = trx.waitForTransactionReceipt({ hash });
+        const pending = trx.waitForTransactionReceipt({ hash, confirmations: 2 });
         const assertion = expect(pending).rejects.toBeInstanceOf(WaitForTransactionReceiptTimeoutError);
 
         await vi.advanceTimersByTimeAsync(89_999);

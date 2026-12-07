@@ -8,6 +8,16 @@ export class WaitForTransactionReceiptTimeoutError extends Error {
     }
 }
 
+export class TransactionRevertedError extends Error {
+    constructor(
+        readonly hash: string,
+        readonly receipt: TransactionInfo
+    ) {
+        super(`Transaction ${hash} failed during execution`);
+        this.name = 'TransactionRevertedError';
+    }
+}
+
 function normalizeHash(hash: string): string {
     return hash.replace(/^0x/i, '').toLowerCase();
 }
@@ -39,19 +49,26 @@ export async function waitForTransactionReceipt(
     {
         hash,
         confirmed = true,
+        confirmations = 1,
         timeout = 90_000,
         pollingInterval = 1_500,
+        throwOnRevert = false,
     }: WaitForTransactionReceiptParameters
 ): Promise<TransactionInfo> {
     const txID = typeof hash === 'string' ? normalizeHash(hash) : '';
     if (!/^[\da-f]{64}$/.test(txID)) throw new TypeError('Invalid transaction hash provided');
     if (typeof confirmed !== 'boolean') throw new TypeError('confirmed must be a boolean');
+    if (typeof throwOnRevert !== 'boolean') throw new TypeError('throwOnRevert must be a boolean');
+    if (!Number.isSafeInteger(confirmations) || confirmations < 1) {
+        throw new RangeError('confirmations must be a positive safe integer');
+    }
     if (!Number.isFinite(timeout) || timeout < 0) throw new RangeError('timeout must be finite and non-negative');
     if (!Number.isFinite(pollingInterval) || pollingInterval < 0) {
         throw new RangeError('pollingInterval must be finite and non-negative');
     }
 
     const getReceipt = () => (confirmed ? trx.getTransactionInfo(txID) : trx.getUnconfirmedTransactionInfo(txID));
+    const getBlock = () => (confirmed ? trx.getConfirmedCurrentBlock() : trx.getCurrentBlock());
     const started = Date.now();
     const timeoutError = new WaitForTransactionReceiptTimeoutError(hash);
     let stopped = false;
@@ -93,6 +110,21 @@ export async function waitForTransactionReceipt(
         }
         const receiptBlock = receipt.blockNumber;
         if (!isBlockNumber(receiptBlock)) throw new Error(`Invalid block number in the receipt for transaction ${hash}`);
+
+        if (confirmations > 1) {
+            // Count from the original receipt block using the head of the same node.
+            while (true) {
+                const block = await query(getBlock);
+                const head = block?.block_header?.raw_data?.number;
+                if (!isBlockNumber(head)) throw new Error('Invalid block number returned by the node');
+                if (head - receiptBlock + 1 >= confirmations) break;
+                await sleep();
+            }
+        }
+
+        const result = receipt.receipt?.result;
+        const reverted = result ? result !== 'SUCCESS' : receipt.result === 'FAILED';
+        if (throwOnRevert && reverted) throw new TransactionRevertedError(hash, receipt);
         return receipt;
     }
 
