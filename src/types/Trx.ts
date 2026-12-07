@@ -246,6 +246,17 @@ export interface Exchange {
     second_token_balance: number;
 }
 
+export interface WaitForTransactionReceiptParameters {
+    /** Transaction ID, with an optional `0x` prefix. */
+    hash: string;
+    /** Wait for the SolidityNode to return a solidified receipt. Defaults to true. */
+    confirmed?: boolean;
+    /** Total time to wait, in milliseconds. Defaults to 90,000. */
+    timeout?: number;
+    /** Time between polls, in milliseconds. Defaults to 1,500. */
+    pollingInterval?: number;
+}
+
 export interface TransactionInfo {
     id: string;
     fee: number;

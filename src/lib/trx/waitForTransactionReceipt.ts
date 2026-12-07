@@ -1,0 +1,109 @@
+import type { TransactionInfo, WaitForTransactionReceiptParameters } from '../../types/Trx.js';
+import type { Trx } from './trx.js';
+
+export class WaitForTransactionReceiptTimeoutError extends Error {
+    constructor(readonly hash: string) {
+        super(`Timed out waiting for the receipt of transaction ${hash}`);
+        this.name = 'WaitForTransactionReceiptTimeoutError';
+    }
+}
+
+function normalizeHash(hash: string): string {
+    return hash.replace(/^0x/i, '').toLowerCase();
+}
+
+function isEmptyReceipt(receipt: unknown): boolean {
+    return receipt == null || (typeof receipt === 'object' && !Array.isArray(receipt) && Object.keys(receipt).length === 0);
+}
+
+function isBlockNumber(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+// JavaScript timers clamp delays above the signed 32-bit range to a short delay.
+// Schedule in chunks so a long interval or timeout still honors the caller's value.
+function schedule(callback: () => void, delay: number): () => void {
+    const maxDelay = 2_147_483_647;
+    const started = Date.now();
+    const tick = () => {
+        const remaining = delay - (Date.now() - started);
+        if (remaining <= 0) callback();
+        else timer = setTimeout(tick, Math.min(remaining, maxDelay));
+    };
+    let timer = setTimeout(tick, Math.min(delay, maxDelay));
+    return () => clearTimeout(timer);
+}
+
+export async function waitForTransactionReceipt(
+    trx: Trx,
+    {
+        hash,
+        confirmed = true,
+        timeout = 90_000,
+        pollingInterval = 1_500,
+    }: WaitForTransactionReceiptParameters
+): Promise<TransactionInfo> {
+    const txID = typeof hash === 'string' ? normalizeHash(hash) : '';
+    if (!/^[\da-f]{64}$/.test(txID)) throw new TypeError('Invalid transaction hash provided');
+    if (typeof confirmed !== 'boolean') throw new TypeError('confirmed must be a boolean');
+    if (!Number.isFinite(timeout) || timeout < 0) throw new RangeError('timeout must be finite and non-negative');
+    if (!Number.isFinite(pollingInterval) || pollingInterval < 0) {
+        throw new RangeError('pollingInterval must be finite and non-negative');
+    }
+
+    const getReceipt = () => (confirmed ? trx.getTransactionInfo(txID) : trx.getUnconfirmedTransactionInfo(txID));
+    const started = Date.now();
+    const timeoutError = new WaitForTransactionReceiptTimeoutError(hash);
+    let stopped = false;
+    let cancelSleep: (() => void) | undefined;
+    let cancelDeadline: (() => void) | undefined;
+
+    function checkDeadline() {
+        if (stopped || Date.now() - started > timeout) throw timeoutError;
+    }
+
+    async function sleep() {
+        await new Promise<void>((resolve) => {
+            const cancel = schedule(resolve, pollingInterval);
+            cancelSleep = () => {
+                cancel();
+                resolve();
+            };
+        });
+        cancelSleep = undefined;
+    }
+
+    async function query<T>(request: () => Promise<T>): Promise<T> {
+        checkDeadline();
+        try {
+            return await request();
+        } finally {
+            checkDeadline();
+        }
+    }
+
+    async function poll(): Promise<TransactionInfo> {
+        let receipt = await query(getReceipt);
+        while (isEmptyReceipt(receipt)) {
+            await sleep();
+            receipt = await query(getReceipt);
+        }
+        if (typeof receipt.id !== 'string' || normalizeHash(receipt.id) !== txID) {
+            throw new Error(`The node did not return a receipt for transaction ${hash}`);
+        }
+        const receiptBlock = receipt.blockNumber;
+        if (!isBlockNumber(receiptBlock)) throw new Error(`Invalid block number in the receipt for transaction ${hash}`);
+        return receipt;
+    }
+
+    const deadline = new Promise<never>((_, reject) => {
+        cancelDeadline = schedule(() => reject(timeoutError), timeout);
+    });
+    try {
+        return await Promise.race([poll(), deadline]);
+    } finally {
+        stopped = true;
+        cancelDeadline?.();
+        cancelSleep?.();
+    }
+}

@@ -5,10 +5,18 @@ import { ADDRESS_PREFIX } from '../../utils/constants.js';
 import { fromHex, toHex } from '../../utils/address.js';
 import { AbstractTrx } from './AbstractTrx.js';
 import { RawTrx } from './RawTrx.js';
+import { waitForTransactionReceipt } from './waitForTransactionReceipt.js';
 import { txCheck, txCheckWithArgs } from '../../utils/transaction.js';
 import { cloneTransaction } from '../../utils/clone.js';
 import { ecRecover, privateKeyToSigningHex } from '../../utils/crypto.js';
-import { BroadcastReturn, AddressOptions, BroadcastHexReturn, Address } from '../../types/Trx.js';
+import {
+    BroadcastReturn,
+    AddressOptions,
+    BroadcastHexReturn,
+    Address,
+    TransactionInfo,
+    WaitForTransactionReceiptParameters,
+} from '../../types/Trx.js';
 import { SignedTransaction, Transaction } from '../../types/Transaction.js';
 import { TypedDataDomain, TypedDataField } from '../../utils/typedData.js';
 import { Resource } from '../../types/TransactionBuilder.js';
@@ -48,6 +56,14 @@ export class Trx extends AbstractTrx<false> {
         this.broadcast = this.sendRawTransaction;
         this.broadcastHex = this.sendHexTransaction;
         this.signTransaction = this.sign;
+    }
+
+    /**
+     * Waits for a transaction receipt. By default the receipt is read from the
+     * SolidityNode. Use `confirmed: false` to wait for inclusion on the FullNode.
+     */
+    waitForTransactionReceipt(parameters: WaitForTransactionReceiptParameters): Promise<TransactionInfo> {
+        return waitForTransactionReceipt(this, parameters);
     }
 
     ecRecover(transaction: SignedTransaction) {
