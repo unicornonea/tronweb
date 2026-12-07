@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios';
 import type { TransactionInfo, WaitForTransactionReceiptParameters } from '../../types/Trx.js';
 import type { Trx } from './trx.js';
 
@@ -16,6 +17,26 @@ export class TransactionRevertedError extends Error {
         super(`Transaction ${hash} failed during execution`);
         this.name = 'TransactionRevertedError';
     }
+}
+
+const retryableNetworkErrors = new Set([
+    'ECONNABORTED',
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'EAI_AGAIN',
+    'EHOSTUNREACH',
+    'ENETDOWN',
+    'ENETUNREACH',
+    'EPIPE',
+    'ETIMEDOUT',
+    'ERR_NETWORK',
+]);
+
+function isRetryable(error: unknown): boolean {
+    if (!isAxiosError(error)) return false;
+    const status = error.response?.status ?? error.status;
+    if (status !== undefined) return status === 429 || (status >= 500 && status < 600);
+    return error.code !== undefined && retryableNetworkErrors.has(error.code);
 }
 
 function normalizeHash(hash: string): string {
@@ -91,11 +112,17 @@ export async function waitForTransactionReceipt(
     }
 
     async function query<T>(request: () => Promise<T>): Promise<T> {
-        checkDeadline();
-        try {
-            return await request();
-        } finally {
+        while (true) {
             checkDeadline();
+            try {
+                const result = await request();
+                checkDeadline();
+                return result;
+            } catch (error) {
+                checkDeadline();
+                if (!isRetryable(error)) throw error;
+                await sleep();
+            }
         }
     }
 

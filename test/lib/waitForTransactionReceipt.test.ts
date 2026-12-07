@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { providers, TransactionRevertedError, TronWeb, WaitForTransactionReceiptTimeoutError } from '../setup/TronWeb.js';
 import type { WaitForTransactionReceiptParameters } from '../../src/types/Trx.js';
@@ -101,6 +102,30 @@ describe('trx.waitForTransactionReceipt', () => {
         await expect(trx.waitForTransactionReceipt({ hash, confirmed: false, throwOnRevert: true })).resolves.toBe(
             transferReceipt
         );
+    });
+
+    it('retries rate limits, server errors, and recoverable connection errors', async () => {
+        vi.useFakeTimers();
+        const { trx, solidity } = setup();
+        solidity
+            .mockRejectedValueOnce(Object.assign(new AxiosError('Rate limited'), { status: 429 }))
+            .mockRejectedValueOnce(Object.assign(new AxiosError('Service unavailable'), { status: 503 }))
+            .mockRejectedValueOnce(new AxiosError('Connection reset', 'ECONNRESET'))
+            .mockResolvedValueOnce(receipt);
+
+        const pending = trx.waitForTransactionReceipt({ hash, pollingInterval: 10 });
+        await vi.advanceTimersByTimeAsync(30);
+        await expect(pending).resolves.toBe(receipt);
+        expect(solidity).toHaveBeenCalledTimes(4);
+    });
+
+    it('propagates authorization errors without polling again', async () => {
+        const { trx, solidity } = setup();
+        const denied = Object.assign(new AxiosError('Forbidden'), { status: 403 });
+        solidity.mockRejectedValueOnce(denied);
+
+        await expect(trx.waitForTransactionReceipt({ hash })).rejects.toBe(denied);
+        expect(solidity).toHaveBeenCalledTimes(1);
     });
 
     it.each([
