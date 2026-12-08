@@ -1,4 +1,3 @@
-import { isAxiosError } from 'axios';
 import type { TransactionInfo, WaitForTransactionReceiptParameters } from '../../types/Trx.js';
 import type { Trx } from './trx.js';
 
@@ -19,6 +18,13 @@ export class TransactionRevertedError extends Error {
     }
 }
 
+type HttpErrorDetails = {
+    status?: unknown;
+    response?: { status?: unknown };
+    code?: unknown;
+    cause?: { code?: unknown };
+};
+
 const retryableNetworkErrors = new Set([
     'ECONNABORTED',
     'ECONNREFUSED',
@@ -32,11 +38,17 @@ const retryableNetworkErrors = new Set([
     'ERR_NETWORK',
 ]);
 
-function isRetryable(error: unknown): boolean {
-    if (!isAxiosError(error)) return false;
-    const status = error.response?.status ?? error.status;
-    if (status !== undefined) return status === 429 || (status >= 500 && status < 600);
-    return error.code !== undefined && retryableNetworkErrors.has(error.code);
+function isRetryableRequestError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) return false;
+
+    const details = error as HttpErrorDetails;
+    const httpStatus = details.response?.status ?? details.status;
+    if (httpStatus !== undefined) {
+        return typeof httpStatus === 'number' && (httpStatus === 429 || (httpStatus >= 500 && httpStatus < 600));
+    }
+
+    const networkCode = details.code ?? details.cause?.code;
+    return typeof networkCode === 'string' && retryableNetworkErrors.has(networkCode);
 }
 
 function normalizeHash(hash: string): string {
@@ -120,7 +132,7 @@ export async function waitForTransactionReceipt(
                 return result;
             } catch (error) {
                 checkDeadline();
-                if (!isRetryable(error)) throw error;
+                if (!isRetryableRequestError(error)) throw error;
                 await sleep();
             }
         }

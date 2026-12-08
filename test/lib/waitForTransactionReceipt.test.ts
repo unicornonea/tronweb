@@ -1,4 +1,3 @@
-import { AxiosError } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { providers, TransactionRevertedError, TronWeb, WaitForTransactionReceiptTimeoutError } from '../setup/TronWeb.js';
 import type { WaitForTransactionReceiptParameters } from '../../src/types/Trx.js';
@@ -104,27 +103,32 @@ describe('trx.waitForTransactionReceipt', () => {
         );
     });
 
-    it('retries rate limits, server errors, and recoverable connection errors', async () => {
+    it('retries rate limits, server errors, and recoverable connection errors from the provider', async () => {
         vi.useFakeTimers();
         const { trx, solidity } = setup();
         solidity
-            .mockRejectedValueOnce(Object.assign(new AxiosError('Rate limited'), { status: 429 }))
-            .mockRejectedValueOnce(Object.assign(new AxiosError('Service unavailable'), { status: 503 }))
-            .mockRejectedValueOnce(new AxiosError('Connection reset', 'ECONNRESET'))
+            .mockRejectedValueOnce(Object.assign(new Error('Rate limited'), { status: 429 }))
+            .mockRejectedValueOnce(Object.assign(new Error('Service unavailable'), { response: { status: 503 } }))
+            .mockRejectedValueOnce(Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' }))
+            .mockRejectedValueOnce(Object.assign(new Error('Request failed'), { cause: { code: 'ETIMEDOUT' } }))
             .mockResolvedValueOnce(receipt);
 
         const pending = trx.waitForTransactionReceipt({ hash, pollingInterval: 10 });
-        await vi.advanceTimersByTimeAsync(30);
+        await vi.advanceTimersByTimeAsync(40);
         await expect(pending).resolves.toBe(receipt);
-        expect(solidity).toHaveBeenCalledTimes(4);
+        expect(solidity).toHaveBeenCalledTimes(5);
     });
 
-    it('propagates authorization errors without polling again', async () => {
+    it.each([
+        Object.assign(new Error('Unauthorized'), { status: 401 }),
+        Object.assign(new Error('Forbidden'), { response: { status: 403 }, code: 'ERR_NETWORK' }),
+        Object.assign(new Error('Request cancelled'), { code: 'ERR_CANCELED', cause: { code: 'ECONNRESET' } }),
+        new TypeError('Unexpected provider error'),
+    ])('propagates %s without polling again', async (error) => {
         const { trx, solidity } = setup();
-        const denied = Object.assign(new AxiosError('Forbidden'), { status: 403 });
-        solidity.mockRejectedValueOnce(denied);
+        solidity.mockRejectedValueOnce(error);
 
-        await expect(trx.waitForTransactionReceipt({ hash })).rejects.toBe(denied);
+        await expect(trx.waitForTransactionReceipt({ hash })).rejects.toBe(error);
         expect(solidity).toHaveBeenCalledTimes(1);
     });
 
